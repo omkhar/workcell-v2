@@ -12370,3 +12370,18 @@ Source of cmd/workcell/c96_test.go (66 lines):
     		}
     	})
     }
+
+C96, the shape of the fix, chosen by the orchestrator of S-F82 before the redteam ran. The first shape of the
+unit line: in apply, the skip of a pin whose image `failed` names is not honoured when the kept manifest's
+Withdrawn holds the digest of the image that is current, and apply says so in a line that names the withdrawn
+image. The reasons. One: S1 allows a fix and no more, and product and test stand at their limits (15000 of
+15000 and 28500 of 28500), so the shape of about two product lines is the one that can be paid. Two: the test
+of the record stays as the verifier ruled on it, byte for byte, where the second shape has its setup written
+again and so asks for a ruling that no verifier gave. Three: B9's honest rollback keeps its meaning, a layer
+that could not run is set aside and the one before runs; the second shape leaves an honest failure of B with
+no CLI at all, which costs the operator a working session to close a finding that breaks no invariant. Four:
+fail goes on reading no manifest, as ADR-004 (a proposal) says, and only apply, which has verified the kept
+manifest already, judges the withdrawal. What this shape does not close, as the unit line says: the sessions
+between the forged frame and the next start that holds a kept manifest still run A; A stays `previous`; a
+guest that forges the frame at every start sends the host round the same loop each day; and `workcell update
+--rollback` to a withdrawn previous stays the parked row it was.
