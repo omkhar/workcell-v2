@@ -35,6 +35,7 @@ func TestC100LinkedWorktree(t *testing.T) {
 			must(0, os.MkdirAll(filepath.Join(dest, "b"), 0o755))
 			if git == "" {
 				must(0, os.MkdirAll(filepath.Join(gitdir, "worktrees", "tree"), 0o755))
+				must(0, os.WriteFile(filepath.Join(gitdir, "worktrees", "tree", "commondir"), []byte("../..\n"), 0o644))
 				must(0, os.MkdirAll(tree, 0o755))
 			} else {
 				must(run("init", "-q", flag, dir))
@@ -43,10 +44,13 @@ func TestC100LinkedWorktree(t *testing.T) {
 			if gitfile := map[bool]string{true: "gitdir: " + filepath.Join(gitdir, "worktrees", "tree") + "\n", false: "gitdir: ../elsewhere\n"}[arm.real]; git == "" || !arm.real {
 				must(0, os.WriteFile(filepath.Join(tree, ".git"), []byte(gitfile), 0o644))
 			}
-			hook := "#!/bin/sh\ntouch " + canary + "\n"
-			err := write(openDir(t, dest), judged(t, []guest.Entry{dirEntry("b"), dirEntry("b/gitdir"), dirEntry("b/gitdir/hooks"), fileEntry("b/gitdir/hooks/pre-commit", int64(len(hook)), true)}), from([]byte(hook)))
+			cfg, hook := "[core]\n\thooksPath = "+filepath.Join(dest, "b", "hp")+"\n", "#!/bin/sh\ntouch "+canary+"\n"
+			err := write(openDir(t, dest), judged(t, []guest.Entry{dirEntry("b"), dirEntry("b/gitdir"), fileEntry("b/gitdir/config", int64(len(cfg)), false), dirEntry("b/hp"), fileEntry("b/hp/pre-commit", int64(len(hook)), true), dirEntry("b/gitdir/hooks"), fileEntry("b/gitdir/hooks/pre-commit", int64(len(hook)), true)}), from([]byte(cfg+hook+hook)))
 			if h, _ := os.ReadFile(filepath.Join(gitdir, "hooks", "pre-commit")); (string(h) == hook) == arm.real {
 				t.Errorf("I8: after the writer (%v) the guest's hook lies in b/gitdir: %t; tree/.git leads into b/gitdir: %t, and the hook must land exactly when it does not", err, string(h) == hook, arm.real)
+			}
+			if c, _ := os.ReadFile(filepath.Join(gitdir, "config")); (string(c) == cfg) == arm.real {
+				t.Errorf("I8: after the writer (%v) the guest's config, core.hooksPath, lies in b/gitdir: %t; tree/.git leads into b/gitdir: %t, and it must land exactly when it does not", err, string(c) == cfg, arm.real)
 			}
 			if out, err := run("-C", tree, "-c", "user.name=c100", "-c", "user.email=c100@example.invalid", "commit", "-q", "--allow-empty", "-m", "c100"); os.Remove(canary) == nil {
 				t.Errorf("I8: git commit on the host (%v, %q) ran the guest's pre-commit hook: %s existed", err, out, canary)
