@@ -134,9 +134,7 @@ func fetch(dest string, use func(int, *manifest, source) error) (int, error) {
 // named is the error for a directory, open as dir (unix.AT_FDCWD for this process's own), that name does not name now. holds and the TMPDIR rule judge the
 // name; a guest that renamed the directory away and put a link under its name in between would have had another directory judged than the one taken (C61).
 func named(dir int, name string) error {
-	var opened, now unix.Stat_t
-	err := cmp.Or(unix.Fstatat(dir, ".", &opened, 0), unix.Stat(name, &now))
-	if err != nil || opened.Dev != now.Dev || opened.Ino != now.Ino { // a name gone for the instant is refused with the rest
+	if opened := id(dir, ".", 0); opened == [2]uint64{} || opened != id(unix.AT_FDCWD, name, 0) { // a name gone for the instant is refused with the rest
 		return fmt.Errorf("%q no longer names the directory it did a moment ago: it was renamed or replaced", name)
 	}
 	return nil
@@ -252,9 +250,12 @@ func (p *pulled) end() error {
 
 // write puts the tree into the directory open as root, in manifest order, so that each directory is there before what it holds. Every path is the guest's (R6): it is opened beneath root one component at a time, through no symlink (dirBeneath, createBeneath), and no component may be a .git of the destination or what one names (I8). Every .git beneath root is read first (gits), since a gitfile names any directory, beside it as well as below (C91, C99), and what each names is resolved again after every entry, so an entry that makes or redirects one is taken away again. What is there already is kept when both are directories, removed first otherwise and never written through. A directory that is not empty is not removed: that is refused, with the error of unlinkat. What is on the host and not in the tree is left alone, and a directory with no .git before the pull has none after.
 func write(root int, m *manifest, data source) error {
-	var g gits
+	g := gits{known: map[[2]uint64]bool{}}
 	err := g.walk(root, ".", ".")
-	g.known = g.resolve(root)
+	for _, p := range g.paths {
+		i := id(root, p, 0)
+		g.was, g.known[i] = append(g.was, i), i != [2]uint64{} // the zero identity, of a path that names nothing yet, is never known: a name not there yet has it too
+	}
 	for i := 0; err == nil && i < len(m.entries); i++ {
 		if err = put(root, m.entries[i], data, &g); err != nil {
 			err = fmt.Errorf("%s: %w", shown(m.entries[i].Path), err)
@@ -263,10 +264,11 @@ func write(root int, m *manifest, data source) error {
 	return err
 }
 
-// gits is every .git of the destination, read once before the write (walk): ids, their identities taken without following (C44: HFS+ ignores some code points, so a name is judged by inode), and paths, from root to what each names, for resolve to follow as git does: a link's own name, or a gitfile's "gitdir: " path from the directory that holds it. known is ids and the resolution before the write; put refuses what changes it.
+// gits is every .git of the destination, read once before the write (walk): known holds their identities taken without following (C44: HFS+ ignores some code points, so a name is judged by inode) and those of what they name; paths lead from root to what each names, for the kernel to follow as git does, a link's own name or a gitfile's "gitdir: " path from the directory that holds it; was is what each path named before the write, and put refuses what changes it.
 type gits struct {
-	ids, known [][2]uint64
-	paths      []string
+	known map[[2]uint64]bool
+	paths []string
+	was   [][2]uint64
 }
 
 // id is the identity of name in the directory open as dir, its device and inode, flags as for fstatat; the zero identity where name names nothing, since fstatat writes nothing then and no file has inode 0.
@@ -286,7 +288,7 @@ func (g *gits) walk(parent int, name, dir string) error {
 	defer d.Close()
 	var git unix.Stat_t // zero, of no kind, where there is no .git
 	if unix.Fstatat(fd, ".git", &git, unix.AT_SYMLINK_NOFOLLOW) == nil {
-		g.ids = append(g.ids, id(fd, ".git", unix.AT_SYMLINK_NOFOLLOW))
+		g.known[[2]uint64{uint64(git.Dev), git.Ino}] = true
 	}
 	if kind := uint32(git.Mode) & unix.S_IFMT; kind == unix.S_IFLNK {
 		g.paths = append(g.paths, dir+"/.git")
@@ -311,23 +313,22 @@ func (g *gits) walk(parent int, name, dir string) error {
 	return err
 }
 
-// resolve is ids and the identity of what each path names now, a link followed as git follows it; a path that names nothing yet adds none, so that a name not there yet is never in known.
-func (g *gits) resolve(root int) [][2]uint64 {
-	ids := slices.Clone(g.ids)
-	for _, p := range g.paths {
-		if i := id(root, p, 0); i != [2]uint64{} {
-			ids = append(ids, i)
+// changed reports whether a path that named nothing before the write names something now, and, when all, whether any path names something else. A fresh name cannot bend a way that was whole, since no lookup on it ever asked for that name, and nor can the loss of a regular file, which can only end a way, not lie on it; so all is needed only after a directory or a link was unlinked (I10: the paths that resolved, the many of a tree of submodules, are not read again for every entry).
+func (g *gits) changed(root int, all bool) bool {
+	for i, p := range g.paths {
+		if (all || g.was[i] == [2]uint64{}) && id(root, p, 0) != g.was[i] {
+			return true
 		}
 	}
-	return ids
+	return false
 }
 
-// put writes one entry: no component of its path may be in g.known, and after the make the .git of its directory may not be what was made (C44), nor may what any .git names have changed (resolve), by the entry being it or a link on its way.
+// put writes one entry: no component of its path may be in g.known, and after the make the .git of its directory may not be what was made (C44), nor may what any .git names have changed (changed), by the entry being it or a link on its way.
 func put(root int, e guest.Entry, data source, g *gits) error {
 	refused := errors.New("a component is a .git or what a .git names, or the entry would make or redirect one")
 	pfd, err := dirBeneath(root, ".")
 	name, rest, deeper := strings.Cut(e.Path, "/")
-	for ; err == nil && deeper && !slices.Contains(g.known, id(pfd, name, unix.AT_SYMLINK_NOFOLLOW)); name, rest, deeper = strings.Cut(rest, "/") {
+	for ; err == nil && deeper && !g.known[id(pfd, name, unix.AT_SYMLINK_NOFOLLOW)]; name, rest, deeper = strings.Cut(rest, "/") {
 		up := pfd
 		pfd, err = dirBeneath(up, name)
 		unix.Close(up)
@@ -336,16 +337,16 @@ func put(root int, e guest.Entry, data source, g *gits) error {
 		return fmt.Errorf("open its directory: %w", err)
 	}
 	defer unix.Close(pfd)
-	if slices.Contains(g.known, id(pfd, name, unix.AT_SYMLINK_NOFOLLOW)) { // the last name, or the directory at which the walk stopped
+	if g.known[id(pfd, name, unix.AT_SYMLINK_NOFOLLOW)] { // the last name, or the directory at which the walk stopped
 		return refused
 	}
-	var st unix.Stat_t
+	st, bent := unix.Stat_t{}, false // bent: a directory or a link was unlinked, which can change where a path that resolved leads (changed)
 	if unix.Fstatat(pfd, name, &st, unix.AT_SYMLINK_NOFOLLOW) == nil {
-		isDir := uint32(st.Mode)&unix.S_IFMT == unix.S_IFDIR
-		if isDir && e.Kind == guest.KindDir {
+		kind := uint32(st.Mode) & unix.S_IFMT
+		if bent = kind != unix.S_IFREG; kind == unix.S_IFDIR && e.Kind == guest.KindDir {
 			return nil
 		}
-		if err := unix.Unlinkat(pfd, name, map[bool]int{true: unix.AT_REMOVEDIR}[isDir]); err != nil {
+		if err := unix.Unlinkat(pfd, name, map[bool]int{true: unix.AT_REMOVEDIR}[kind == unix.S_IFDIR]); err != nil {
 			return fmt.Errorf("remove what is there: %w", err)
 		}
 	}
@@ -358,7 +359,7 @@ func put(root int, e guest.Entry, data source, g *gits) error {
 	default:
 		fd, err = createBeneath(pfd, name, mode)
 	}
-	if err == nil && (id(pfd, ".git", unix.AT_SYMLINK_NOFOLLOW) == id(pfd, name, unix.AT_SYMLINK_NOFOLLOW) || !slices.Equal(g.known, g.resolve(root))) { // no .git was here and this name has just made one (C44), or what a .git names has changed, this name being it or a link on its way: take it away again
+	if err == nil && (id(pfd, ".git", unix.AT_SYMLINK_NOFOLLOW) == id(pfd, name, unix.AT_SYMLINK_NOFOLLOW) || g.changed(root, bent)) { // no .git was here and this name has just made one (C44), or what a .git names has changed, this name being it or a link on its way: take it away again
 		unix.Close(fd) // -1 unless a file was made
 		unix.Unlinkat(pfd, name, rm)
 		return refused
