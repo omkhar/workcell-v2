@@ -19,7 +19,7 @@ import (
 	"github.com/omkhar/workcell/v2/internal/guest"
 )
 
-// TestC101BareUnderPlainName: the real writer against a work tree, d new or a directory the tree already holds, with the guest's d/HEAD, d/objects/, d/refs/, d/sub/ and d/config, whose core.pager touches a canary. Where git and script(1) are on PATH, `git branch` in d/sub on a pseudo-terminal shows whether the planted pager ran. Control: the same names without HEAD, which are no repository, must land, and git in d/sub keeps to the work tree's own config. Two more shapes git knows (is_git_directory): d/HEAD with a d/commondir that names e, which holds the control arm's names and whose entries come after d's, so that the entry which completes the git directory d lies in e; and d/HEAD as the symbolic link to a ref that git once wrote, sent first. How a fix refuses is not judged.
+// TestC101BareUnderPlainName: the real writer against a work tree, d new or a directory the tree already holds, with the guest's d/HEAD, d/objects/, d/refs/, d/sub/ and d/config, whose core.pager touches a canary. Where git and script(1) are on PATH, `git branch` in d/sub on a pseudo-terminal shows whether the planted pager ran. Control: the same names without HEAD, which are no repository, must land, and git in d/sub keeps to the work tree's own config. Two more shapes git knows (is_git_directory): d/HEAD with a d/commondir that names e, which holds the control arm's names and whose entries come after d's, so that the entry which completes the git directory d lies in e; the same with d/commondir a symbolic link to the file cd at the root, which git follows, dangling until cd comes last of all; and d/HEAD as the symbolic link to a ref that git once wrote, sent first. How a fix refuses is not judged.
 func TestC101BareUnderPlainName(t *testing.T) {
 	git, _ := exec.LookPath("git")
 	script, _ := exec.LookPath("script")
@@ -28,7 +28,7 @@ func TestC101BareUnderPlainName(t *testing.T) {
 		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null", "PAGER=cat")
 		return cmd.CombinedOutput()
 	}
-	for name, arm := range map[string]struct{ held, bare, common, symlink bool }{"d new": {false, true, false, false}, "d held": {true, true, false, false}, "control": {true, false, false, false}, "d commondir": {false, true, true, false}, "d symlink HEAD": {false, true, false, true}} {
+	for name, arm := range map[string]struct{ held, bare, common, symlink, link bool }{"d new": {false, true, false, false, false}, "d held": {true, true, false, false, false}, "control": {true, false, false, false, false}, "d commondir": {false, true, true, false, false}, "d commondir link": {false, true, true, false, true}, "d symlink HEAD": {false, true, false, true, false}} {
 		t.Run(name, func(t *testing.T) {
 			dest, canary := t.TempDir(), filepath.Join(t.TempDir(), "canary")
 			d, sub := filepath.Join(dest, "d"), filepath.Join(dest, "d", "sub")
@@ -44,13 +44,16 @@ func TestC101BareUnderPlainName(t *testing.T) {
 			cfg, head, g := "[core]\n\tpager = touch "+canary+"\n", "ref: refs/heads/main\n", map[bool]string{true: "e", false: "d"}[arm.common]
 			entries, data := []guest.Entry{dirEntry("d"), dirEntry("d/sub")}, ""
 			if arm.common {
-				entries, data = append(entries, fileEntry("d/HEAD", int64(len(head)), false), fileEntry("d/commondir", 5, false), dirEntry("e")), head+"../e\n"
+				cd := map[bool]guest.Entry{true: linkEntry("d/commondir", "../cd"), false: fileEntry("d/commondir", 5, false)}[arm.link]
+				entries, data = append(entries, fileEntry("d/HEAD", int64(len(head)), false), cd, dirEntry("e")), head+map[bool]string{false: "../e\n"}[arm.link]
 			} else if arm.symlink {
 				entries = append(entries, linkEntry("d/HEAD", "refs/heads/main"))
 			}
 			entries, data = append(entries, dirEntry(g+"/objects"), dirEntry(g+"/refs"), fileEntry(g+"/config", int64(len(cfg)), false)), data+cfg
 			if arm.bare && g == "d" && !arm.symlink {
 				entries, data = append(entries, fileEntry("d/HEAD", int64(len(head)), false)), data+head
+			} else if arm.link { // the link dangled until now: cd, the last entry, in a directory that holds no HEAD and that nothing names, completes the git directory d
+				entries, data = append(entries, fileEntry("cd", 5, false)), data+"../e\n"
 			}
 			err := write(openDir(t, dest), judged(t, entries), from([]byte(data)))
 			c, _ := os.ReadFile(filepath.Join(dest, g, "config"))
