@@ -19,7 +19,7 @@ import (
 	"github.com/omkhar/workcell/v2/internal/guest"
 )
 
-// TestC101BareUnderPlainName: the real writer against a work tree, d new or a directory the tree already holds, with the guest's d/HEAD, d/objects/, d/refs/, d/sub/ and d/config, whose core.pager touches a canary. Where git and script(1) are on PATH, `git branch` in d/sub on a pseudo-terminal shows whether the planted pager ran. Control: the same names without HEAD, which are no repository, must land, and git in d/sub keeps to the work tree's own config. How a fix refuses is not judged.
+// TestC101BareUnderPlainName: the real writer against a work tree, d new or a directory the tree already holds, with the guest's d/HEAD, d/objects/, d/refs/, d/sub/ and d/config, whose core.pager touches a canary. Where git and script(1) are on PATH, `git branch` in d/sub on a pseudo-terminal shows whether the planted pager ran. Control: the same names without HEAD, which are no repository, must land, and git in d/sub keeps to the work tree's own config. Two more shapes git knows (is_git_directory): d/HEAD with a d/commondir that names e, which holds the control arm's names and whose entries come after d's, so that the entry which completes the git directory d lies in e; and d/HEAD as the symbolic link to a ref that git once wrote, sent first. How a fix refuses is not judged.
 func TestC101BareUnderPlainName(t *testing.T) {
 	git, _ := exec.LookPath("git")
 	script, _ := exec.LookPath("script")
@@ -28,7 +28,7 @@ func TestC101BareUnderPlainName(t *testing.T) {
 		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null", "PAGER=cat")
 		return cmd.CombinedOutput()
 	}
-	for name, arm := range map[string]struct{ held, bare bool }{"d new": {false, true}, "d held": {true, true}, "control": {true, false}} {
+	for name, arm := range map[string]struct{ held, bare, common, symlink bool }{"d new": {false, true, false, false}, "d held": {true, true, false, false}, "control": {true, false, false, false}, "d commondir": {false, true, true, false}, "d symlink HEAD": {false, true, false, true}} {
 		t.Run(name, func(t *testing.T) {
 			dest, canary := t.TempDir(), filepath.Join(t.TempDir(), "canary")
 			d, sub := filepath.Join(dest, "d"), filepath.Join(dest, "d", "sub")
@@ -41,18 +41,25 @@ func TestC101BareUnderPlainName(t *testing.T) {
 				must(run(git, "-C", dest, "add", "-A"))
 				must(run(git, "-C", dest, "-c", "user.name=c101", "-c", "user.email=c101@example.invalid", "commit", "-q", "--allow-empty", "-m", "c101"))
 			}
-			cfg, head := "[core]\n\tpager = touch "+canary+"\n", "ref: refs/heads/main\n"
-			entries, data := []guest.Entry{dirEntry("d"), dirEntry("d/sub"), dirEntry("d/objects"), dirEntry("d/refs"), fileEntry("d/config", int64(len(cfg)), false)}, cfg
-			if arm.bare {
-				entries, data = append(entries, fileEntry("d/HEAD", int64(len(head)), false)), cfg+head
+			cfg, head, g := "[core]\n\tpager = touch "+canary+"\n", "ref: refs/heads/main\n", map[bool]string{true: "e", false: "d"}[arm.common]
+			entries, data := []guest.Entry{dirEntry("d"), dirEntry("d/sub")}, ""
+			if arm.common {
+				entries, data = append(entries, fileEntry("d/HEAD", int64(len(head)), false), fileEntry("d/commondir", 5, false), dirEntry("e")), head+"../e\n"
+			} else if arm.symlink {
+				entries = append(entries, linkEntry("d/HEAD", "refs/heads/main"))
+			}
+			entries, data = append(entries, dirEntry(g+"/objects"), dirEntry(g+"/refs"), fileEntry(g+"/config", int64(len(cfg)), false)), data+cfg
+			if arm.bare && g == "d" && !arm.symlink {
+				entries, data = append(entries, fileEntry("d/HEAD", int64(len(head)), false)), data+head
 			}
 			err := write(openDir(t, dest), judged(t, entries), from([]byte(data)))
-			c, _ := os.ReadFile(filepath.Join(d, "config"))
+			c, _ := os.ReadFile(filepath.Join(dest, g, "config"))
 			h, _ := os.ReadFile(filepath.Join(d, "HEAD"))
-			_, oerr := os.Stat(filepath.Join(d, "objects"))
-			_, rerr := os.Stat(filepath.Join(d, "refs"))
-			if landed := string(c) == cfg && (string(h) == head) == arm.bare && oerr == nil && rerr == nil; landed == arm.bare {
-				t.Errorf("I8: after the writer (%v) the guest's d/config, d/objects/, d/refs/%s lie in the work tree: %t; they are a bare repository under a plain name: %t, and they must land exactly when they are not", err, map[bool]string{true: " and d/HEAD"}[arm.bare], landed, arm.bare)
+			l, _ := os.Readlink(filepath.Join(d, "HEAD"))
+			_, oerr := os.Stat(filepath.Join(dest, g, "objects"))
+			_, rerr := os.Stat(filepath.Join(dest, g, "refs"))
+			if landed := string(c) == cfg && (string(h) == head || l != "") == arm.bare && oerr == nil && rerr == nil; landed == arm.bare {
+				t.Errorf("I8: after the writer (%v) the guest's %s/config, %s/objects/, %s/refs/%s lie in the work tree: %t; they are a bare repository under a plain name: %t, and they must land exactly when they are not", err, g, g, g, map[bool]string{true: " and d/HEAD"}[arm.bare], landed, arm.bare)
 			}
 			if git == "" || script == "" {
 				return
