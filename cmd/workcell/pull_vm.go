@@ -252,7 +252,7 @@ func write(root int, m *manifest, data source) error {
 	g := gits{known: map[[2]uint64]bool{}, bare: map[[2]uint64]bool{}}
 	err := g.walk(root, ".", ".")
 	for _, p := range g.paths { // the common directory each names, absolute as is or relative from the named directory, is named too and may name nothing yet; git reads one commondir, not the common directory's own
-		if c := text(root, p+"/commondir"); c != "" {
+		if c := text(root, p+"/commondir", 0); c != "" {
 			g.paths = append(g.paths, map[bool]string{true: c, false: p + "/" + c}[c[0] == '/'])
 		}
 	}
@@ -268,7 +268,7 @@ func write(root int, m *manifest, data source) error {
 	return err
 }
 
-// gits is every .git of the destination, read once before the write (walk): known holds their identities taken without following (C44: HFS+ ignores some code points, so a name is judged by inode) and those of what they name; paths lead from root to what each names, for the kernel to follow as git does, a link's own name or a gitfile's "gitdir: " path from the directory that holds it, and the commondir path of each from the directory it names (C100); was is what each path named before the write, and put refuses what changes it. bare holds the identities of the directories that were git directories by shape before the write, and halves the stores (store) of those with a HEAD git accepts and a commondir or a link, which an entry elsewhere could complete: git finds either from any directory beneath it, before the .git of the work tree (C101), so put refuses the entry that makes or completes one (made).
+// gits is every .git of the destination, read once before the write (walk): known holds their identities taken without following (C44: HFS+ ignores some code points, so a name is judged by inode) and those of what they name; paths lead from root to what each names, for the kernel to follow as git does, a link's own name or a gitfile's "gitdir: " path from the directory that holds it, and the commondir path of each from the directory it names (C100); was is what each path named before the write, and put refuses what changes it. bare holds the identities of the directories that were git directories by shape before the write, and halves the stores (store) of those with a HEAD git accepts and a commondir or a link, which an entry elsewhere could complete, or, where the commondir is a link to a file not there yet, the directory itself, marked by its "/." end: git finds either from any directory beneath it, before the .git of the work tree (C101), so put refuses the entry that makes or completes one (made).
 type gits struct {
 	known  map[[2]uint64]bool
 	paths  []string
@@ -298,14 +298,14 @@ func (g *gits) walk(parent int, name, dir string) error {
 	if kind := uint32(git.Mode) & unix.S_IFMT; kind == unix.S_IFLNK {
 		g.paths = append(g.paths, dir+"/.git")
 	} else if kind == unix.S_IFREG {
-		if path, _ := strings.CutPrefix(text(fd, ".git"), "gitdir: "); path != "" { // a gitfile that names nothing names nothing here either
+		if path, _ := strings.CutPrefix(text(fd, ".git", unix.O_NOFOLLOW), "gitdir: "); path != "" { // a gitfile that names nothing names nothing here either
 			g.paths = append(g.paths, map[bool]string{true: path, false: dir + "/" + path}[path[0] == '/'])
 		}
 	}
-	if headref(fd, "HEAD") { // a git directory already, which the operator made (bare), or half of one with a commondir or a link, which an entry elsewhere could complete (halves); one whose objects or refs are plainly missing is completed only by an entry in it, which made judges there
+	if headref(fd, "HEAD") { // a git directory already, which the operator made (bare), or half of one with a commondir or a link, which an entry elsewhere could complete (halves); one whose objects or refs are plainly missing is completed only by an entry in it, which made judges there. A commondir that cannot be read yet, a link to a file to come, leaves the directory itself as the half, for its store to be read again at each look
 		if c := store(fd, "."); has(fd, c, 0) {
 			g.bare[id(fd, ".", 0)] = true
-		} else if c != "." || has(fd, c, unix.AT_SYMLINK_NOFOLLOW) {
+		} else if c != "." || id(fd, "commondir", unix.AT_SYMLINK_NOFOLLOW) != [2]uint64{} || has(fd, c, unix.AT_SYMLINK_NOFOLLOW) {
 			g.halves = append(g.halves, map[bool]string{true: c, false: dir + "/" + c}[c[0] == '/'])
 		}
 	}
@@ -318,10 +318,10 @@ func (g *gits) walk(parent int, name, dir string) error {
 	return err
 }
 
-// text is what the file at path, from the directory open as dir, holds, less its line ends, or "" where there is none: the way to it is followed as git and id follow it, its last name is opened through no link and with no wait on a FIFO, and it is read, if what was opened is a regular file, for as many bytes as a path can hold (I12, C98).
-func text(dir int, path string) string {
+// text is what the file at path, from the directory open as dir, holds, less its line ends, or "" where there is none: the way to it is followed as git and id follow it, its last name is opened through no link when flags holds O_NOFOLLOW (R6: a .git or a HEAD the guest chose) and with no wait on a FIFO, and it is read, if what was opened is a regular file, for as many bytes as a path can hold (I12, C98).
+func text(dir int, path string, flags int) string {
 	var b []byte
-	if fd, err := unix.Openat(dir, path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0); err == nil {
+	if fd, err := unix.Openat(dir, path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC|flags, 0); err == nil {
 		f := os.NewFile(uintptr(fd), path)
 		if fi, err := f.Stat(); err == nil && fi.Mode().IsRegular() { // a FIFO with a silent writer, or a device, would park the read
 			b, _ = io.ReadAll(io.LimitReader(f, unix.PathMax+16))
@@ -333,9 +333,9 @@ func text(dir int, path string) string {
 
 // A git directory, by git's own test of one (is_git_directory), is a directory whose HEAD git accepts (headref) and whose store (store) holds objects and refs (has). Git started in any directory beneath one finds it before the .git of the work tree and obeys the config and hooks of its store (C101).
 
-// store is the directory whose objects, refs, config and hooks git reads for the git directory d, from the one open as dir: d itself, or what d's commondir file names, from d (get_common_dir).
+// store is the directory whose objects, refs, config and hooks git reads for the git directory d, from the one open as dir: d itself, or what d's commondir names, from d (get_common_dir), read through a link as git reads it. It is called on the operator's directories alone (walk, and the halves it keeps): made refuses a guest's commondir of any kind unread.
 func store(dir int, d string) string {
-	if c := text(dir, d+"/commondir"); c != "" {
+	if c := text(dir, d+"/commondir", 0); c != "" {
 		return map[bool]string{true: c, false: d + "/" + c}[c[0] == '/']
 	}
 	return d
@@ -352,20 +352,22 @@ func headref(dir int, path string) bool {
 	if n, err := unix.Readlinkat(dir, path, b[:]); err == nil {
 		return strings.HasPrefix(string(b[:n]), "refs/")
 	}
-	t := text(dir, path)
+	t := text(dir, path, unix.O_NOFOLLOW)
 	ref, named := strings.CutPrefix(t, "ref:")
 	return named && strings.HasPrefix(strings.TrimLeft(ref, " \t\r\n\f\v"), "refs/") || len(t)-len(strings.TrimLeft(t, "0123456789abcdefABCDEF")) >= 40
 }
 
-// made reports whether the entry name, just made in the directory open as pfd, has made that directory a git directory that was none before the write (bare), or completed one the destination held half of (halves). Only the four names of the shape can make the entry's own directory one, and it is judged as soon as one lands: a HEAD beside any commondir, or beside objects and refs that are links wherever they lead, is refused then, since the writer does not follow where a guest's commondir or links lead after every later entry (I10). Any directory or link, or an unlinked one (way), can change where the commondir or a link of a half leads, so the halves' stores are looked at again after each: they are the operator's, and few.
+// made reports whether the entry name, just made in the directory open as pfd, has made that directory a git directory that was none before the write (bare), or completed one the destination held half of (halves). Only the four names of the shape can make the entry's own directory one, and it is judged as soon as one lands: a HEAD beside a commondir of any kind, file, link or directory, whatever it holds or names, or beside objects and refs that are links wherever they lead, is refused then, since the writer does not follow where a guest's commondir or links lead after every later entry (I10). Any entry can complete a half kept as its own directory (own), whose commondir is a link to a file still to come, so its store is read again after each; any directory or link, or an unlinked one (way), can change where the commondir or a link of a half leads, so every half's store is looked at again after each: they are the operator's, and few.
 func (g *gits) made(root, pfd int, name string, way bool) bool {
 	if slices.ContainsFunc([]string{"HEAD", "commondir", "objects", "refs"}, func(s string) bool { return strings.EqualFold(s, name) }) {
-		if c := store(pfd, "."); headref(pfd, "HEAD") && (c != "." || has(pfd, c, unix.AT_SYMLINK_NOFOLLOW)) && !g.bare[id(pfd, ".", 0)] {
+		if headref(pfd, "HEAD") && (id(pfd, "commondir", unix.AT_SYMLINK_NOFOLLOW) != [2]uint64{} || has(pfd, ".", unix.AT_SYMLINK_NOFOLLOW)) && !g.bare[id(pfd, ".", 0)] {
 			return true
 		}
 		way = true
 	}
-	return way && slices.ContainsFunc(g.halves, func(c string) bool { return has(root, c, 0) })
+	return slices.ContainsFunc(g.halves, func(c string) bool {
+		return (way || strings.HasSuffix(c, "/.")) && has(root, map[bool]string{true: store(root, c), false: c}[strings.HasSuffix(c, "/.")], 0)
+	})
 }
 
 // changed reports whether a path that named nothing before the write names something now, and, when all, whether any path names something else. A fresh name cannot bend a way that was whole, since no lookup on it ever asked for that name, and nor can the loss of a regular file, which can only end a way, not lie on it; so all is needed only after a directory or a link was unlinked (I10: the paths that resolved, the many of a tree of submodules, are not read again for every entry).
