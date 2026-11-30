@@ -521,8 +521,7 @@ func (s *seat) send(f wire.Frame) {
 // attachLimit is how long a client may wait to hand over a frame: the supervisor takes none while the command has not read the input it was sent.
 const attachLimit = time.Hour
 
-// client shows the session's terminal over raw until the command ends, the terminal goes away or another client takes the seat. restore puts the terminal back;
-// tty says there is one. Without a terminal the end of input closes the command's stdin; with one it means the terminal is gone.
+// client shows the session's terminal over raw until the command ends, the terminal goes away or another client takes the seat. restore puts the terminal back; tty says there is one. Without a terminal the end of input closes the command's stdin; with one it means the terminal is gone.
 func client(raw net.Conn, restore func(), tty bool) (int, error) {
 	defer raw.Close()
 	defer restore()
@@ -584,8 +583,7 @@ func client(raw net.Conn, restore func(), tty bool) (int, error) {
 	}
 }
 
-// attach is `workcell attach [id]`: it takes the terminal of a running session, by default the newest run in this directory, from whoever has it. Closing the
-// terminal detaches; the session goes on.
+// attach is `workcell attach [id]`: it takes the terminal of a running session, by default the newest run in this directory, from whoever has it. Closing the terminal detaches; the session goes on.
 func attach(args []string, stderr io.Writer) int {
 	dir, err := logSession(strings.Join(args, " ")) // two words name no session
 	var listed []byte
@@ -650,8 +648,7 @@ func lastLines(b []byte, n int) string {
 // minFree is the room doctor asks of the data directory's volume: its images, and a session's clone at the default 1GiB cap.
 const minFree = 4 << 30
 
-// doctor is `workcell doctor`: "ok" or "FAIL" and a fix line for the hypervisor, the artifacts and the disk space a session needs. It exits 1 if any fails, and
-// only reports: `workcell update` fills the data directory.
+// doctor is `workcell doctor`: "ok" or "FAIL" and a fix line for the hypervisor, the artifacts and the disk space a session needs. It exits 1 if any fails, and only reports: `workcell update` fills the data directory.
 func doctor(args []string, stdout, stderr io.Writer) int {
 	dir, err := dataDir()
 	if err != nil || len(args) != 0 {
